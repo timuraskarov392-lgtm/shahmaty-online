@@ -1,0 +1,20 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SHAKHMATY ONLINE</title>
+<style>
+body{margin:0;background:#0B1020;color:#F5F5F5;font:16px system-ui,sans-serif}
+header{padding:14px;font:700 22px Georgia,serif;color:#D6AE58;background:#151D32}
+main{max-width:520px;margin:auto;padding:12px}
+button,input{font:inherit;padding:10px 14px;margin:4px 2px;border-radius:10px;border:1px solid #D6AE58;background:#151D32;color:#F5F5F5}
+#board{display:grid;grid-template-columns:repeat(8,1fr);container-type:inline-size}
+#board button{margin:0;padding:0;border:0;border-radius:0;aspect-ratio:1;font:9.5cqw/1 'Segoe UI Symbol',serif;background:#e8dcc0;min-width:0}
+#board button.d{background:#8a6f4d}#board button.h{box-shadow:inset 0 0 0 99px #D6AE5888}
+#board button.m{box-shadow:inset 0 0 0 4px #27AE60}#board button.k{background:#E74C3C}
+.w{color:#fff;text-shadow:0 0 3px #000,0 0 2px #000}.b{color:#111}
+#log{max-height:100px;overflow:auto;background:#151D32;padding:8px;border-radius:10px}
+[hidden]{display:none!important}
+</style></head><body><header>♞ SHAKHMATY ONLINE</header><main>
+<p id="status">Выберите, как играть</p>
+<div id="lobby"><button id="quick">Случайный соперник</button><button id="create">Пригласить друга</button></div>
+<section id="game" hidden><div id="top"></div><div id="board"></div><div id="bottom"></div>
+<button id="draw">Ничья</button><button id="resign">Сдаться</button><button id="rematch">Реванш</button><button id="flip">Перевернуть</button><button id="copy">Копировать ссылку</button>
+<p id="history"></p><div id="log"></div><input id="msg" maxlength="200" placeholder="Сообщение, затем Enter"></section></main>
+<script src="/socket.io/socket.io.js"></script><script src="app.js"></script></body></html>
