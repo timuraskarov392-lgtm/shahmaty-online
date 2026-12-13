@@ -12,26 +12,35 @@ app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
 const rooms = new Map(); let waiting = null;
 const SECRET = process.env.RATING_SECRET || randomBytes(32).toString('hex');
 const mac = data => createHmac('sha256', SECRET).update(data).digest('base64url');
-const sign = p => { const d = Buffer.from(JSON.stringify({ id: p.id, r: p.r, n: p.n, w: p.w, l: p.l, d: p.d })).toString('base64url'); return d + '.' + mac(d); };
+const sign = p => { const d = Buffer.from(JSON.stringify({ id: p.id, r: p.r, n: p.n, w: p.w, l: p.l, d: p.d, h: p.h, a: p.a })).toString('base64url'); return d + '.' + mac(d); };
 const load = str => {
   const [d, m] = String(str || '').split('.');
   if (d && m === mac(d)) try { return { w: 0, l: 0, d: 0, ...JSON.parse(Buffer.from(d, 'base64url')) }; } catch {}
   return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
+const known = new Map(), pairs = new Map();
+const rankOf = r => [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600].filter(x => r >= x).length;
 function rate(room) {
   const g = room.game;
   if (!g.result) { room.rated = false; return; }
   if (room.rated || !g.full) return;
   room.rated = true;
+  if (g.chess.history().length < 10) return;
   const a = room.profiles[g.players.w], b = room.profiles[g.players.b];
+  if (a.id === b.id) return;
+  const key = [a.id, b.id].sort().join(':'), recent = (pairs.get(key) || []).filter(t => Date.now() - t < 3600000);
+  if (recent.length >= 3) return;
+  pairs.set(key, [...recent, Date.now()]);
+  const before = [a.r, b.r];
   const score = /Ничья|Пат/.test(g.result) ? 0.5 : g.result.includes('белые') ? 1 : 0;
   const delta = Math.round(32 * (score - 1 / (1 + 10 ** ((b.r - a.r) / 400))));
   if (score === 1) { a.w++; b.l++; } else if (score === 0) { a.l++; b.w++; } else { a.d++; b.d++; }
   a.r += delta; b.r -= delta; a.n++; b.n++;
+  [a, b].forEach((p, k) => { p.h = [...(p.h?.length ? p.h : [before[k]]), p.r].slice(-10); p.a = (p.a || 0) | (1 << rankOf(before[k])) | (1 << rankOf(p.r)); known.set(p.id, p); });
   for (const p of [a, b]) p.socket.emit('profile', sign(p));
 }
 const online = new Map(), pending = new Set();
-const info = new Map(), card = p => ({ id: p.id, name: p.name, av: p.av, r: p.r });
+const info = new Map(), card = p => ({ id: p.id, name: p.name, av: p.av, r: p.r, w: p.w });
 const newRoom = () => { let id; do id = String(randomInt(100000, 1000000)); while (rooms.has(id)); rooms.set(id, { game: new Game(), seen: Date.now(), profiles: {} }); return id; };
 const send = id => {
   const room = rooms.get(id), state = room.game.state();
@@ -53,10 +62,11 @@ io.on('connection', socket => {
   if (!online.has(me.id)) online.set(me.id, new Set());
   online.get(me.id).add(socket.id);
   info.set(me.id, me);
+  known.set(me.id, me);
   const to = id => [...(online.get(String(id)) ?? [])];
   const reply = (ack, v) => typeof ack === 'function' && ack(v);
   socket.on('presence', (ids, ack) => reply(ack, Array.isArray(ids) ? ids.slice(0, 100).filter(i => to(i).length).map(i => card(info.get(i))) : []));
-  socket.on('players', ack => reply(ack, [...online.keys()].map(i => card(info.get(i))).sort((a, b) => b.r - a.r).slice(0, 50)));
+  socket.on('players', ack => reply(ack, [...known.values()].map(card).sort((a, b) => b.r - a.r).slice(0, 50)));
   socket.on('friend-request', (id, ack) => {
     const list = to(id);
     if (!list.length || String(id) === me.id) return reply(ack, false);
