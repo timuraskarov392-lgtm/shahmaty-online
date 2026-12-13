@@ -1,22 +1,48 @@
 import express from 'express';
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { Game } from './game.js';
 
-const app = express(), http = createServer(app), io = new Server(http, { maxHttpBufferSize: 4096 });
+const app = express(), http = createServer(app), io = new Server(http, { maxHttpBufferSize: 4096, cors: { origin: 'https://timuraskarov392-lgtm.github.io' } });
 const file = name => fileURLToPath(new URL(name, import.meta.url));
 app.get('/', (_, res) => res.sendFile(file('./index.html')));
 app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
 const rooms = new Map(); let waiting = null;
-const newRoom = () => { const id = randomBytes(8).toString('hex'); rooms.set(id, { game: new Game(), seen: Date.now() }); return id; };
-const send = id => io.to(id).emit('state', rooms.get(id).game.state());
+const SECRET = process.env.RATING_SECRET || randomBytes(32).toString('hex');
+const mac = data => createHmac('sha256', SECRET).update(data).digest('base64url');
+const sign = p => { const d = Buffer.from(JSON.stringify({ r: p.r, n: p.n })).toString('base64url'); return d + '.' + mac(d); };
+const load = str => {
+  const [d, m] = String(str || '').split('.');
+  if (d && m === mac(d)) try { return JSON.parse(Buffer.from(d, 'base64url')); } catch {}
+  return { r: 1200, n: 0 };
+};
+function rate(room) {
+  const g = room.game;
+  if (!g.result) { room.rated = false; return; }
+  if (room.rated || !g.full) return;
+  room.rated = true;
+  const a = room.profiles[g.players.w], b = room.profiles[g.players.b];
+  const score = /Ничья|Пат/.test(g.result) ? 0.5 : g.result.includes('белые') ? 1 : 0;
+  const delta = Math.round(32 * (score - 1 / (1 + 10 ** ((b.r - a.r) / 400))));
+  a.r += delta; b.r -= delta; a.n++; b.n++;
+  for (const p of [a, b]) p.socket.emit('profile', sign(p));
+}
+const newRoom = () => { let id; do id = String(randomInt(100000, 1000000)); while (rooms.has(id)); rooms.set(id, { game: new Game(), seen: Date.now(), profiles: {} }); return id; };
+const send = id => {
+  const room = rooms.get(id), state = room.game.state();
+  rate(room);
+  const players = {};
+  for (const c of ['w', 'b']) { const p = room.profiles[room.game.players[c]]; if (p) players[c] = { name: p.name, r: p.r }; }
+  io.to(id).emit('state', { ...state, players });
+};
 
 io.on('connection', socket => {
   const token = String(socket.handshake.auth.token || '').slice(0, 64);
   if (token.length < 16) return socket.disconnect();
   let id = null, color = null, count = 0;
+  const me = { ...load(socket.handshake.auth.profile), name: String(socket.handshake.auth.name || 'Игрок').slice(0, 16), socket };
   const limiter = setInterval(() => (count = 0), 1000);
   socket.use((_, next) => { if (++count <= 10) next(); });
   const enter = room => {
@@ -25,6 +51,8 @@ io.on('connection', socket => {
     const c = r.game.join(token);
     if (!c) return socket.emit('problem', 'В комнате уже два игрока');
     if (id) socket.leave(id);
+    const old = r.profiles[token];
+    r.profiles[token] = old ? Object.assign(old, { name: me.name, socket }) : me;
     id = room; color = c; socket.join(id);
     socket.emit('joined', { room: id, color }); send(id);
   };
