@@ -12,7 +12,7 @@ app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
 const rooms = new Map(); let waiting = null;
 const SECRET = process.env.RATING_SECRET || randomBytes(32).toString('hex');
 const mac = data => createHmac('sha256', SECRET).update(data).digest('base64url');
-const sign = p => { const d = Buffer.from(JSON.stringify({ r: p.r, n: p.n, w: p.w, l: p.l, d: p.d })).toString('base64url'); return d + '.' + mac(d); };
+const sign = p => { const d = Buffer.from(JSON.stringify({ id: p.id, r: p.r, n: p.n, w: p.w, l: p.l, d: p.d })).toString('base64url'); return d + '.' + mac(d); };
 const load = str => {
   const [d, m] = String(str || '').split('.');
   if (d && m === mac(d)) try { return { w: 0, l: 0, d: 0, ...JSON.parse(Buffer.from(d, 'base64url')) }; } catch {}
@@ -30,6 +30,7 @@ function rate(room) {
   a.r += delta; b.r -= delta; a.n++; b.n++;
   for (const p of [a, b]) p.socket.emit('profile', sign(p));
 }
+const online = new Map(), pending = new Set();
 const newRoom = () => { let id; do id = String(randomInt(100000, 1000000)); while (rooms.has(id)); rooms.set(id, { game: new Game(), seen: Date.now(), profiles: {} }); return id; };
 const send = id => {
   const room = rooms.get(id), state = room.game.state();
@@ -46,6 +47,25 @@ io.on('connection', socket => {
   const me = { ...load(socket.handshake.auth.profile), name: String(socket.handshake.auth.name || 'Игрок').slice(0, 16), socket };
   const limiter = setInterval(() => (count = 0), 1000);
   socket.use((_, next) => { if (++count <= 10) next(); });
+  if (!me.id) me.id = String(randomInt(10000000, 100000000));
+  socket.emit('profile', sign(me));
+  if (!online.has(me.id)) online.set(me.id, new Set());
+  online.get(me.id).add(socket.id);
+  const to = id => [...(online.get(String(id)) ?? [])];
+  const reply = (ack, v) => typeof ack === 'function' && ack(v);
+  socket.on('presence', (ids, ack) => reply(ack, Array.isArray(ids) ? ids.slice(0, 100).filter(i => to(i).length) : []));
+  socket.on('friend-request', (id, ack) => {
+    const list = to(id);
+    if (!list.length || String(id) === me.id) return reply(ack, false);
+    pending.add(me.id + '>' + id); io.to(list).emit('friend-request', { id: me.id, name: me.name }); reply(ack, true);
+  });
+  socket.on('friend-accept', id => { if (pending.delete(id + '>' + me.id) && to(id).length) io.to(to(id)).emit('friend-added', { id: me.id, name: me.name }); });
+  socket.on('invite', (id, ack) => {
+    const list = to(id);
+    if (!list.length) return reply(ack, null);
+    const room = newRoom(); io.to(list).emit('invite', { name: me.name, room }); reply(ack, room);
+  });
+  socket.on('disconnect', () => { const s = online.get(me.id); s?.delete(socket.id); if (s && !s.size) online.delete(me.id); });
   const enter = room => {
     const r = rooms.get(room);
     if (!r) return socket.emit('problem', 'Комната не найдена');
