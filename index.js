@@ -31,12 +31,13 @@ function rate(room) {
   for (const p of [a, b]) p.socket.emit('profile', sign(p));
 }
 const online = new Map(), pending = new Set();
+const info = new Map(), card = p => ({ id: p.id, name: p.name, av: p.av, r: p.r });
 const newRoom = () => { let id; do id = String(randomInt(100000, 1000000)); while (rooms.has(id)); rooms.set(id, { game: new Game(), seen: Date.now(), profiles: {} }); return id; };
 const send = id => {
   const room = rooms.get(id), state = room.game.state();
   rate(room);
   const players = {};
-  for (const c of ['w', 'b']) { const p = room.profiles[room.game.players[c]]; if (p) players[c] = { name: p.name, r: p.r }; }
+  for (const c of ['w', 'b']) { const p = room.profiles[room.game.players[c]]; if (p) players[c] = { name: p.name, av: p.av, r: p.r }; }
   io.to(id).emit('state', { ...state, players });
 };
 
@@ -44,16 +45,18 @@ io.on('connection', socket => {
   const token = String(socket.handshake.auth.token || '').slice(0, 64);
   if (token.length < 16) return socket.disconnect();
   let id = null, color = null, count = 0;
-  const me = { ...load(socket.handshake.auth.profile), name: String(socket.handshake.auth.name || 'Игрок').slice(0, 16), socket };
+  const me = { ...load(socket.handshake.auth.profile), name: String(socket.handshake.auth.name || 'Игрок').slice(0, 16), av: Math.min(9, Math.max(0, socket.handshake.auth.av | 0)), socket };
   const limiter = setInterval(() => (count = 0), 1000);
   socket.use((_, next) => { if (++count <= 10) next(); });
   if (!me.id) me.id = String(randomInt(10000000, 100000000));
   socket.emit('profile', sign(me));
   if (!online.has(me.id)) online.set(me.id, new Set());
   online.get(me.id).add(socket.id);
+  info.set(me.id, me);
   const to = id => [...(online.get(String(id)) ?? [])];
   const reply = (ack, v) => typeof ack === 'function' && ack(v);
-  socket.on('presence', (ids, ack) => reply(ack, Array.isArray(ids) ? ids.slice(0, 100).filter(i => to(i).length) : []));
+  socket.on('presence', (ids, ack) => reply(ack, Array.isArray(ids) ? ids.slice(0, 100).filter(i => to(i).length).map(i => card(info.get(i))) : []));
+  socket.on('players', ack => reply(ack, [...online.keys()].map(i => card(info.get(i))).sort((a, b) => b.r - a.r).slice(0, 50)));
   socket.on('friend-request', (id, ack) => {
     const list = to(id);
     if (!list.length || String(id) === me.id) return reply(ack, false);
@@ -65,7 +68,7 @@ io.on('connection', socket => {
     if (!list.length) return reply(ack, null);
     const room = newRoom(); io.to(list).emit('invite', { name: me.name, room }); reply(ack, room);
   });
-  socket.on('disconnect', () => { const s = online.get(me.id); s?.delete(socket.id); if (s && !s.size) online.delete(me.id); });
+  socket.on('disconnect', () => { const s = online.get(me.id); s?.delete(socket.id); if (s && !s.size) { online.delete(me.id); info.delete(me.id); } });
   const enter = room => {
     const r = rooms.get(room);
     if (!r) return socket.emit('problem', 'Комната не найдена');
@@ -73,7 +76,7 @@ io.on('connection', socket => {
     if (!c) return socket.emit('problem', 'В комнате уже два игрока');
     if (id) socket.leave(id);
     const old = r.profiles[token];
-    r.profiles[token] = old ? Object.assign(old, { name: me.name, socket }) : me;
+    r.profiles[token] = old ? Object.assign(old, { name: me.name, av: me.av, socket }) : me;
     id = room; color = c; socket.join(id);
     socket.emit('joined', { room: id, color }); send(id);
   };
