@@ -12,11 +12,11 @@ app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
 const rooms = new Map(); let waiting = null;
 const SECRET = process.env.RATING_SECRET || randomBytes(32).toString('hex');
 const mac = data => createHmac('sha256', SECRET).update(data).digest('base64url');
-const sign = p => { const d = Buffer.from(JSON.stringify({ r: p.r, n: p.n })).toString('base64url'); return d + '.' + mac(d); };
+const sign = p => { const d = Buffer.from(JSON.stringify({ r: p.r, n: p.n, w: p.w, l: p.l, d: p.d })).toString('base64url'); return d + '.' + mac(d); };
 const load = str => {
   const [d, m] = String(str || '').split('.');
-  if (d && m === mac(d)) try { return JSON.parse(Buffer.from(d, 'base64url')); } catch {}
-  return { r: 1200, n: 0 };
+  if (d && m === mac(d)) try { return { w: 0, l: 0, d: 0, ...JSON.parse(Buffer.from(d, 'base64url')) }; } catch {}
+  return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
 function rate(room) {
   const g = room.game;
@@ -26,6 +26,7 @@ function rate(room) {
   const a = room.profiles[g.players.w], b = room.profiles[g.players.b];
   const score = /Ничья|Пат/.test(g.result) ? 0.5 : g.result.includes('белые') ? 1 : 0;
   const delta = Math.round(32 * (score - 1 / (1 + 10 ** ((b.r - a.r) / 400))));
+  if (score === 1) { a.w++; b.l++; } else if (score === 0) { a.l++; b.w++; } else { a.d++; b.d++; }
   a.r += delta; b.r -= delta; a.n++; b.n++;
   for (const p of [a, b]) p.socket.emit('profile', sign(p));
 }
