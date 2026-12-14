@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer } from 'node:http';
-import { randomBytes, randomInt, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { Game } from './game.js';
@@ -12,12 +12,13 @@ app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
 const rooms = new Map(); let waiting = null;
 const SECRET = process.env.RATING_SECRET || randomBytes(32).toString('hex');
 const mac = data => createHmac('sha256', SECRET).update(data).digest('base64url');
-const sign = p => { const d = Buffer.from(JSON.stringify({ id: p.id, r: p.r, n: p.n, w: p.w, l: p.l, d: p.d, h: p.h, a: p.a })).toString('base64url'); return d + '.' + mac(d); };
+const sign = p => { const d = Buffer.from(JSON.stringify({ id: p.id, r: p.r, n: p.n, w: p.w, l: p.l, d: p.d, h: p.h, a: p.a, g: p.g, o: p.o })).toString('base64url'); return d + '.' + mac(d); };
 const load = str => {
   const [d, m] = String(str || '').split('.');
   if (d && m === mac(d)) try { return { w: 0, l: 0, d: 0, ...JSON.parse(Buffer.from(d, 'base64url')) }; } catch {}
   return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
+let fails = 0, locked = 0;
 const known = new Map(), pairs = new Map();
 const rankOf = r => [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600].filter(x => r >= x).length;
 function rate(room) {
@@ -102,6 +103,24 @@ io.on('connection', socket => {
   socket.on('voice', d => {
     if (!id || !d || !['ready', 'off', 'offer', 'answer'].includes(d.type)) return;
     socket.to(id).emit('voice', { type: d.type, sdp: typeof d.sdp === 'string' ? d.sdp : undefined });
+  });
+  socket.on('admin', (d, ack) => {
+    const secret = Buffer.from(process.env.ADMIN_KEY || ''), key = Buffer.from(String(d?.key || ''));
+    if (secret.length < 12) return reply(ack, 'На сервере не задан ADMIN_KEY (минимум 12 знаков)');
+    if (Date.now() < locked) return reply(ack, 'Слишком много попыток. Подождите 10 минут');
+    if (key.length !== secret.length || !timingSafeEqual(key, secret)) {
+      if (++fails >= 5) { locked = Date.now() + 600000; fails = 0; }
+      return reply(ack, 'Неверный пароль');
+    }
+    fails = 0;
+    const p = info.get(String(d.id));
+    if (!p) return reply(ack, 'Игрок не в сети');
+    const coins = Math.max(-100000, Math.min(100000, Math.trunc(Number(d.coins)) || 0));
+    const board = Math.trunc(Number(d.board));
+    p.g = (p.g || 0) + coins;
+    if (board > 0 && board < 10) p.o = (p.o || 0) | (1 << board);
+    io.to(to(p.id)).emit('profile', sign(p));
+    reply(ack, 'Выдано игроку ' + p.name);
   });
   socket.on('resign', () => act(g => g.resign(color)));
   socket.on('draw', () => act(g => g.draw(color)));
