@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { Game } from './game.js';
 
-const app = express(), http = createServer(app), io = new Server(http, { maxHttpBufferSize: 4096, cors: { origin: 'https://timuraskarov392-lgtm.github.io' } });
+const app = express(), http = createServer(app), io = new Server(http, { maxHttpBufferSize: 32768, cors: { origin: 'https://timuraskarov392-lgtm.github.io' } });
 const file = name => fileURLToPath(new URL(name, import.meta.url));
 app.get('/', (_, res) => res.sendFile(file('./index.html')));
 app.get('/app.js', (_, res) => res.sendFile(file('./app.js')));
@@ -99,6 +99,10 @@ io.on('connection', socket => {
     else { const room = newRoom(); waiting = { room, token }; enter(room); }
   });
   socket.on('move', m => act(g => { if (!m || !g.move(color, m)) socket.emit('problem', 'Ход отклонён'); }));
+  socket.on('voice', d => {
+    if (!id || !d || !['ready', 'off', 'offer', 'answer'].includes(d.type)) return;
+    socket.to(id).emit('voice', { type: d.type, sdp: typeof d.sdp === 'string' ? d.sdp : undefined });
+  });
   socket.on('resign', () => act(g => g.resign(color)));
   socket.on('draw', () => act(g => g.draw(color)));
   socket.on('rematch', () => act(g => { if (g.rematch(color)) io.to(id).emit('swap'); }));
