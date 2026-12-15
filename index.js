@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { randomBytes, randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
+import pg from 'pg';
 import { Game } from './game.js';
 
 const app = express(), http = createServer(app), io = new Server(http, { maxHttpBufferSize: 32768, cors: { origin: 'https://timuraskarov392-lgtm.github.io' } });
@@ -19,6 +20,11 @@ const load = str => {
   return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
 let fails = 0, locked = 0;
+const db = process.env.DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 5, ssl: { rejectUnauthorized: false } }) : null;
+db?.query(`create table if not exists players(id text primary key, name text, av int, r int);
+  create table if not exists messages(id bigserial primary key, a text not null, b text not null, from_id text not null, text text not null, at timestamptz default now(), read_at timestamptz);
+  create index if not exists messages_pair on messages(a, b, id)`).catch(e => console.error('DB:', e.message));
+const pair = (x, y) => (x < y ? [x, y] : [y, x]);
 const known = new Map(), pairs = new Map();
 const rankOf = r => [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600].filter(x => r >= x).length;
 function rate(room) {
@@ -122,6 +128,44 @@ io.on('connection', socket => {
     io.to(to(p.id)).emit('profile', sign(p));
     reply(ack, 'Выдано игроку ' + p.name);
   });
+  db?.query('insert into players(id,name,av,r) values($1,$2,$3,$4) on conflict(id) do update set name=$2, av=$3, r=$4', [me.id, me.name, me.av, me.r]).catch(() => {});
+  let last = 0;
+  const safe = fn => async (d, ack) => { try { await fn(d || {}, ack); } catch (e) { console.error('DM:', e.message); reply(ack, { error: 'Ошибка сервера' }); } };
+  socket.on('dm:send', safe(async (d, ack) => {
+    const text = String(d.text || '').trim().slice(0, 500), peer = String(d.to || '');
+    if (!db) return reply(ack, { error: 'База данных не подключена' });
+    if (!text || !/^\d{8}$/.test(peer) || peer === me.id) return reply(ack, { error: 'Нельзя отправить' });
+    if (Date.now() - last < 400) return reply(ack, { error: 'Слишком быстро' });
+    last = Date.now();
+    const [a, b] = pair(me.id, peer);
+    const { rows } = await db.query('insert into messages(a,b,from_id,text) values($1,$2,$3,$4) returning id, at', [a, b, me.id, text]);
+    const msg = { id: rows[0].id, from: me.id, to: peer, text, at: rows[0].at, name: me.name, av: me.av };
+    io.to([...to(peer), ...to(me.id)]).emit('dm:new', msg);
+    reply(ack, { ok: true });
+  }));
+  socket.on('dm:list', safe(async (d, ack) => {
+    if (!db) return reply(ack, []);
+    const { rows } = await db.query(`select p.id peer, pl.name, pl.av, pl.r, m.text, m.at, m.from_id,
+      (select count(*)::int from messages x where x.a = m.a and x.b = m.b and x.from_id <> $1 and x.read_at is null) unread
+      from (select distinct on (a, b) * from messages where a = $1 or b = $1 order by a, b, id desc) m
+      cross join lateral (select case when m.a = $1 then m.b else m.a end id) p
+      left join players pl on pl.id = p.id order by m.id desc limit 50`, [me.id]);
+    reply(ack, rows.map(r => ({ ...r, online: to(r.peer).length > 0 })));
+  }));
+  socket.on('dm:history', safe(async (d, ack) => {
+    const peer = String(d.with || '');
+    if (!db || !/^\d{8}$/.test(peer)) return reply(ack, []);
+    const [a, b] = pair(me.id, peer);
+    const { rows } = await db.query('select id, from_id, text, at, read_at from messages where a=$1 and b=$2 order by id desc limit 60', [a, b]);
+    reply(ack, rows.reverse());
+  }));
+  socket.on('dm:read', safe(async d => {
+    const peer = String(d.with || '');
+    if (!db || !/^\d{8}$/.test(peer)) return;
+    const [a, b] = pair(me.id, peer);
+    await db.query('update messages set read_at = now() where a=$1 and b=$2 and from_id=$3 and read_at is null', [a, b, peer]);
+    io.to(to(peer)).emit('dm:read', { by: me.id });
+  }));
   socket.on('resign', () => act(g => g.resign(color)));
   socket.on('draw', () => act(g => g.draw(color)));
   socket.on('rematch', () => act(g => { if (g.rematch(color)) io.to(id).emit('swap'); }));
