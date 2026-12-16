@@ -20,8 +20,10 @@ const load = str => {
   return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
 let fails = 0, locked = 0;
-const dbUrl = (process.env.DATABASE_URL || '').match(/postgres(?:ql)?:\/\/[^\s'"]+/)?.[0]?.replace(/channel_binding=[^&]*&?/, '').replace(/[?&]$/, '');
-if (process.env.DATABASE_URL && !dbUrl) console.error('DB: в DATABASE_URL нет строки, начинающейся с postgresql://');
+import { readFileSync } from 'node:fs';
+const fromFile = ['/etc/secrets/database_url', '/etc/secrets/database_url.txt'].map(p => { try { return readFileSync(p, 'utf8'); } catch { return ''; } }).find(Boolean) || '';
+const dbUrl = (process.env.DATABASE_URL || fromFile).match(/postgres(?:ql)?:\/\/[^\s'"]+/)?.[0]?.replace(/channel_binding=[^&]*&?/, '').replace(/[?&]$/, '');
+if ((process.env.DATABASE_URL || fromFile) && !dbUrl) console.error('DB: в DATABASE_URL нет строки, начинающейся с postgresql://');
 const db = dbUrl ? new pg.Pool({ connectionString: dbUrl, max: 5, ssl: { rejectUnauthorized: false } }) : null;
 db?.query('select 1').then(() => console.log('DB: подключено')).catch(e => console.error('DB: не удалось подключиться:', e.code || e.message));
 db?.query(`create table if not exists players(id text primary key, name text, av int, r int);
