@@ -20,7 +20,10 @@ const load = str => {
   return { r: 1200, n: 0, w: 0, l: 0, d: 0 };
 };
 let fails = 0, locked = 0;
-const db = process.env.DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 5, ssl: { rejectUnauthorized: false } }) : null;
+const dbUrl = (process.env.DATABASE_URL || '').match(/postgres(?:ql)?:\/\/[^\s'"]+/)?.[0]?.replace(/channel_binding=[^&]*&?/, '').replace(/[?&]$/, '');
+if (process.env.DATABASE_URL && !dbUrl) console.error('DB: в DATABASE_URL нет строки, начинающейся с postgresql://');
+const db = dbUrl ? new pg.Pool({ connectionString: dbUrl, max: 5, ssl: { rejectUnauthorized: false } }) : null;
+db?.query('select 1').then(() => console.log('DB: подключено')).catch(e => console.error('DB: не удалось подключиться:', e.code || e.message));
 db?.query(`create table if not exists players(id text primary key, name text, av int, r int);
   create table if not exists messages(id bigserial primary key, a text not null, b text not null, from_id text not null, text text not null, at timestamptz default now(), read_at timestamptz);
   create index if not exists messages_pair on messages(a, b, id)`).catch(e => console.error('DB:', e.message));
@@ -130,7 +133,7 @@ io.on('connection', socket => {
   });
   db?.query('insert into players(id,name,av,r) values($1,$2,$3,$4) on conflict(id) do update set name=$2, av=$3, r=$4', [me.id, me.name, me.av, me.r]).catch(() => {});
   let last = 0;
-  const safe = fn => async (d, ack) => { try { await fn(d || {}, ack); } catch (e) { console.error('DM:', e.message); reply(ack, { error: 'Ошибка сервера' }); } };
+  const safe = fn => async (d, ack) => { try { await fn(d || {}, ack); } catch (e) { console.error('DM:', e.message); reply(ack, { error: 'Ошибка базы: ' + String(e.code || e.message).slice(0, 60) }); } };
   socket.on('dm:send', safe(async (d, ack) => {
     const text = String(d.text || '').trim().slice(0, 500), peer = String(d.to || '');
     if (!db) return reply(ack, { error: 'База данных не подключена' });
