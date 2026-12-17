@@ -30,7 +30,9 @@ const db = dbUrl ? new pg.Pool({ connectionString: dbUrl, max: 5, ssl: { rejectU
 db?.query('select 1').then(() => console.log('DB: подключено')).catch(e => console.error('DB: не удалось подключиться:', e.code || e.message));
 db?.query(`create table if not exists players(id text primary key, name text, av int, r int);
   create table if not exists messages(id bigserial primary key, a text not null, b text not null, from_id text not null, text text not null, at timestamptz default now(), read_at timestamptz);
-  create index if not exists messages_pair on messages(a, b, id)`).catch(e => console.error('DB:', e.message));
+  create index if not exists messages_pair on messages(a, b, id);
+  create table if not exists blocks(blocker text not null, blocked text not null, primary key(blocker, blocked))`).catch(e => console.error('DB:', e.message));
+const blocked = async (x, y) => !!db && (await db.query('select 1 from blocks where (blocker=$1 and blocked=$2) or (blocker=$2 and blocked=$1) limit 1', [x, y])).rowCount > 0;
 const pair = (x, y) => (x < y ? [x, y] : [y, x]);
 const known = new Map(), pairs = new Map();
 const rankOf = r => [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600].filter(x => r >= x).length;
@@ -81,15 +83,15 @@ io.on('connection', socket => {
   const reply = (ack, v) => typeof ack === 'function' && ack(v);
   socket.on('presence', (ids, ack) => reply(ack, Array.isArray(ids) ? ids.slice(0, 100).filter(i => to(i).length).map(i => card(info.get(i))) : []));
   socket.on('players', ack => reply(ack, [...known.values()].map(card).sort((a, b) => b.r - a.r).slice(0, 50)));
-  socket.on('friend-request', (id, ack) => {
+  socket.on('friend-request', async (id, ack) => {
     const list = to(id);
-    if (!list.length || String(id) === me.id) return reply(ack, false);
+    if (!list.length || String(id) === me.id || await blocked(me.id, String(id)).catch(() => false)) return reply(ack, false);
     pending.add(me.id + '>' + id); io.to(list).emit('friend-request', { id: me.id, name: me.name }); reply(ack, true);
   });
   socket.on('friend-accept', id => { if (pending.delete(id + '>' + me.id) && to(id).length) io.to(to(id)).emit('friend-added', { id: me.id, name: me.name }); });
-  socket.on('invite', (id, ack) => {
+  socket.on('invite', async (id, ack) => {
     const list = to(id);
-    if (!list.length) return reply(ack, null);
+    if (!list.length || await blocked(me.id, String(id)).catch(() => false)) return reply(ack, null);
     const room = newRoom(); io.to(list).emit('invite', { name: me.name, room }); reply(ack, room);
   });
   socket.on('disconnect', () => { const s = online.get(me.id); s?.delete(socket.id); if (s && !s.size) { online.delete(me.id); info.delete(me.id); } });
@@ -143,12 +145,34 @@ io.on('connection', socket => {
     if (!db) return reply(ack, { error: 'База данных не подключена' });
     if (!text || !/^\d{8}$/.test(peer) || peer === me.id) return reply(ack, { error: 'Нельзя отправить' });
     if (Date.now() - last < 400) return reply(ack, { error: 'Слишком быстро' });
+    if (await blocked(me.id, peer)) return reply(ack, { error: 'Сообщение не отправлено' });
     last = Date.now();
     const [a, b] = pair(me.id, peer);
     const { rows } = await db.query('insert into messages(a,b,from_id,text) values($1,$2,$3,$4) returning id, at', [a, b, me.id, text]);
     const msg = { id: rows[0].id, from: me.id, to: peer, text, at: rows[0].at, name: me.name, av: me.av };
     io.to([...to(peer), ...to(me.id)]).emit('dm:new', msg);
     reply(ack, { ok: true });
+  }));
+  const card = async id => {
+    const p = known.get(id);
+    if (p) return { id, name: p.name, av: p.av, r: p.r, w: p.w || 0, l: p.l || 0, d: p.d || 0, a: p.a || 0, online: to(id).length > 0 };
+    const { rows } = db ? await db.query('select id, name, av, r from players where id=$1', [id]) : { rows: [] };
+    return rows[0] ? { ...rows[0], w: 0, l: 0, d: 0, online: false } : null;
+  };
+  socket.on('user:get', safe(async (id, ack) => reply(ack, /^\d{8}$/.test(String(id)) ? await card(String(id)) : null)));
+  socket.on('friend-remove', id => { if (/^\d{8}$/.test(String(id))) io.to(to(String(id))).emit('friend-removed', { id: me.id }); });
+  socket.on('block', safe(async (id, ack) => {
+    id = String(id);
+    if (!db || !/^\d{8}$/.test(id) || id === me.id) return reply(ack, false);
+    await db.query('insert into blocks(blocker, blocked) values($1,$2) on conflict do nothing', [me.id, id]);
+    io.to(to(id)).emit('friend-removed', { id: me.id });
+    reply(ack, true);
+  }));
+  socket.on('unblock', safe(async (id, ack) => { if (db) await db.query('delete from blocks where blocker=$1 and blocked=$2', [me.id, String(id)]); reply(ack, true); }));
+  socket.on('block:list', safe(async (d, ack) => {
+    if (!db) return reply(ack, []);
+    const { rows } = await db.query('select b.blocked id, p.name from blocks b left join players p on p.id = b.blocked where b.blocker=$1', [me.id]);
+    reply(ack, rows);
   }));
   socket.on('dm:list', safe(async (d, ack) => {
     if (!db) return reply(ack, []);
