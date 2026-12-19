@@ -153,13 +153,13 @@ io.on('connection', socket => {
     io.to([...to(peer), ...to(me.id)]).emit('dm:new', msg);
     reply(ack, { ok: true });
   }));
-  const card = async id => {
+  const cardOf = async id => {
     const p = known.get(id);
     if (p) return { id, name: p.name, av: p.av, r: p.r, w: p.w || 0, l: p.l || 0, d: p.d || 0, a: p.a || 0, online: to(id).length > 0 };
     const { rows } = db ? await db.query('select id, name, av, r from players where id=$1', [id]) : { rows: [] };
     return rows[0] ? { ...rows[0], w: 0, l: 0, d: 0, online: false } : null;
   };
-  socket.on('user:get', safe(async (id, ack) => reply(ack, /^\d{8}$/.test(String(id)) ? await card(String(id)) : null)));
+  socket.on('user:get', safe(async (id, ack) => reply(ack, /^\d{8}$/.test(String(id)) ? await cardOf(String(id)) : null)));
   socket.on('friend-remove', id => { if (/^\d{8}$/.test(String(id))) io.to(to(String(id))).emit('friend-removed', { id: me.id }); });
   socket.on('block', safe(async (id, ack) => {
     id = String(id);
