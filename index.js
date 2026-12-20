@@ -31,8 +31,20 @@ db?.query('select 1').then(() => console.log('DB: подключено')).catch(
 db?.query(`create table if not exists players(id text primary key, name text, av int, r int);
   create table if not exists messages(id bigserial primary key, a text not null, b text not null, from_id text not null, text text not null, at timestamptz default now(), read_at timestamptz);
   create index if not exists messages_pair on messages(a, b, id);
-  create table if not exists blocks(blocker text not null, blocked text not null, primary key(blocker, blocked))`).catch(e => console.error('DB:', e.message));
+  create table if not exists blocks(blocker text not null, blocked text not null, primary key(blocker, blocked));
+  create table if not exists bans(id text primary key, ip text, reason text, at timestamptz default now())`).catch(e => console.error('DB:', e.message));
 const blocked = async (x, y) => !!db && (await db.query('select 1 from blocks where (blocker=$1 and blocked=$2) or (blocker=$2 and blocked=$1) limit 1', [x, y])).rowCount > 0;
+const banned = new Map();
+db?.query('select id, ip, reason from bans').then(r => r.rows.forEach(b => banned.set(b.id, b))).catch(() => {});
+const ipOf = s => String(s.handshake.headers['x-forwarded-for'] || s.handshake.address || '').split(',')[0].trim();
+const isBanned = (id, ip) => banned.has(id) || (!!ip && [...banned.values()].some(b => b.ip && b.ip === ip));
+const adminErr = d => {
+  const secret = Buffer.from(process.env.ADMIN_KEY || ''), key = Buffer.from(String(d?.key || ''));
+  if (secret.length < 12) return 'На сервере не задан ADMIN_KEY (минимум 12 знаков)';
+  if (Date.now() < locked) return 'Слишком много попыток. Подождите 10 минут';
+  if (key.length !== secret.length || !timingSafeEqual(key, secret)) { if (++fails >= 5) { locked = Date.now() + 600000; fails = 0; } return 'Неверный пароль'; }
+  fails = 0; return null;
+};
 const pair = (x, y) => (x < y ? [x, y] : [y, x]);
 const known = new Map(), pairs = new Map();
 const rankOf = r => [600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600].filter(x => r >= x).length;
@@ -74,6 +86,8 @@ io.on('connection', socket => {
   const limiter = setInterval(() => (count = 0), 1000);
   socket.use((_, next) => { if (++count <= 10) next(); });
   if (!me.id) me.id = String(randomInt(10000000, 100000000));
+  me.ip = ipOf(socket);
+  if (isBanned(me.id, me.ip)) { clearInterval(limiter); socket.emit('banned'); return socket.disconnect(true); }
   socket.emit('profile', sign(me));
   if (!online.has(me.id)) online.set(me.id, new Set());
   online.get(me.id).add(socket.id);
@@ -196,6 +210,28 @@ io.on('connection', socket => {
     const [a, b] = pair(me.id, peer);
     await db.query('update messages set read_at = now() where a=$1 and b=$2 and from_id=$3 and read_at is null', [a, b, peer]);
     io.to(to(peer)).emit('dm:read', { by: me.id });
+  }));
+  socket.on('admin:ban', safe(async (d, ack) => {
+    const err = adminErr(d); if (err) return reply(ack, err);
+    const id = String(d.id || '');
+    if (!/^\d{8}$/.test(id) || id === me.id) return reply(ack, 'Неверный ID или это вы сами');
+    if (!db) return reply(ack, 'База данных не подключена');
+    const ip = d.byIp ? (known.get(id)?.ip || info.get(id)?.ip || null) : null, reason = String(d.reason || '').slice(0, 100);
+    await db.query('insert into bans(id, ip, reason) values($1,$2,$3) on conflict(id) do update set ip=$2, reason=$3', [id, ip, reason]);
+    banned.set(id, { id, ip, reason });
+    for (const [pid, p] of info) if (pid === id || (ip && p.ip === ip)) for (const sid of to(pid)) { const t = io.sockets.sockets.get(sid); t?.emit('banned'); t?.disconnect(true); }
+    reply(ack, 'Игрок ' + id + ' заблокирован' + (ip ? ' (и по IP)' : ''));
+  }));
+  socket.on('admin:unban', safe(async (d, ack) => {
+    const err = adminErr(d); if (err) return reply(ack, err);
+    const id = String(d.id || ''); banned.delete(id);
+    await db?.query('delete from bans where id=$1', [id]);
+    reply(ack, 'Разблокирован ' + id);
+  }));
+  socket.on('admin:bans', safe(async (d, ack) => {
+    const err = adminErr(d); if (err) return reply(ack, { error: err });
+    const names = db ? (await db.query('select id, name from players')).rows : [];
+    reply(ack, { list: [...banned.values()].map(b => ({ id: b.id, reason: b.reason, ip: !!b.ip, name: names.find(n => n.id === b.id)?.name })) });
   }));
   socket.on('resign', () => act(g => g.resign(color)));
   socket.on('draw', () => act(g => g.draw(color)));
